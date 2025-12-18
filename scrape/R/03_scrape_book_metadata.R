@@ -379,3 +379,29 @@ test_book_metadata <- function(book_url, save_html = TRUE) {
   
   invisible(got)
 }
+
+# Keep only the longest unique paragraph
+# Because:
+# The truncated version is always a prefix of the full review.
+# The full review is strictly longer.
+clean_review_text <- function(x, probe_n = 28) {
+  if (is.na(x) || !nzchar(x)) return(NA_character_)
+  x <- stringr::str_squish(x)
+  x <- stringr::str_replace(x, "\\s*\\.\\.\\.more$", "")
+  
+  probe_n <- min(probe_n, nchar(x))
+  probe <- substr(x, 1, probe_n)
+  
+  locs <- stringr::str_locate_all(x, stringr::fixed(probe))[[1]]
+  if (!is.null(locs) && nrow(locs) >= 2) {
+    start2 <- locs[2, "start"]
+    if (!is.na(start2) && start2 > 1) {
+      x <- substr(x, start2, nchar(x))
+      x <- stringr::str_squish(x)
+    }
+  }
+  
+  x
+}
+
+

@@ -13,7 +13,7 @@ knitr::opts_chunk$set(echo = TRUE)
 
 Script created using ChatGPT.
 
-Script that extract your Goodreads library 
+Script that extracts your Goodreads library 
 including “Date started” and “Date finished” from your “My Books” view (not
 from the official CSV), while logged in. It uses RSelenium to open a real
 Firefox browser so you can log in (even if your library is not public).
@@ -158,6 +158,9 @@ retry_nav <- function(u, attempts = 3, wait = 2) {
 
 ## 2) Login manual
 
+Log in to Goodreads in the Firefox window (username/password or SSO). 
+Once you’re logged in, the script will automatically detect it...
+
 ```{r}
 
 login_url <- "https://www.goodreads.com/user/sign_in"
@@ -171,8 +174,7 @@ mybooks_url <- paste0(
 retry_nav(login_url)
 ```
 
-Log in to Goodreads in the Firefox window (username/password or SSO). 
-Once you’re logged in, the script will automatically detect it...
+
 
 ```{r}
 
@@ -191,7 +193,7 @@ wait_until_logged_in <- function(timeout = 300, poll = 3) {
       has_table <- length(rvest::html_elements(html, "table")) > 0
     }
     if (isTRUE(not_signin) && isTRUE(has_table)) {
-      message("✔️ Login detected. Continuing.")
+      message("✔️ Login detected. Continue")
       break
     }
     if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > timeout) {
@@ -214,6 +216,8 @@ if (!file.exists(master_path)) {
 }
 
 old <- readr::read_csv(master_path, show_col_types = FALSE)
+
+message("Continue")
 ```
 
 Helper: extract review_id from `view` URLs like ".../review/show/7443061737"
@@ -223,6 +227,8 @@ extract_review_id <- function(x) {
   id <- stringr::str_extract(x %||% "", "(?<=/review/show/)\\d+")
   suppressWarnings(as.character(id))
 }
+
+message("Continue")
 ```
 
 If `review_id` is missing, try to derive from `view` (if available)
@@ -233,10 +239,12 @@ if (!"review_id" %in% names(old) && "view" %in% names(old)) {
     mutate(review_id = extract_review_id(view))
 }
 
+message("Continue")
+
 ```
 
 If neither `review_id` nor `view` exist in the old file,
-do a quick shelf scrape to rebuild them and join.
+the following script will do a quick shelf scrape to rebuild them and join.
 
 ```{r}
 
@@ -266,11 +274,12 @@ if (!"review_id" %in% names(old) || all(is.na(old$review_id))) {
        "Consider re-exporting master with `view`/`review_id`.")
 }
 
+message("Continue").
 ```
 
 ## 4) Get a fresh, lightweight table (no progress)
 
-We scrape just the shelves table to see what’s new/changed.
+Scrape just the shelves table to see what’s new/changed.
 
 ```{r}
 current_tbls <- lapply(shelves_to_check, function(sh) {
@@ -284,12 +293,14 @@ current <- current %>%
   filter(!is.na(review_id)) %>%
   distinct(review_id, .keep_all = TRUE)
 
+message("Continue")
+
 ```
 
 ## 5 Decide what to scrape (new or “needs refresh”)
 
 New books: in `current` but not in `old` by `review_id`.
-Refresh candidates (optional but recommended): items you might still be 
+Refresh candidates: items you might still be 
 reading (no `date_finished`) or with shelf indicating `currently-reading`, 
 or where key columns changed vs. the old snapshot.
 
@@ -345,8 +356,11 @@ to_refresh <- bind_rows(changed_rows, in_progress) %>%
 targets <- bind_rows(new_rows, to_refresh) %>%
   distinct(review_id, .keep_all = TRUE)
 
-message(sprintf("New: %d | Refresh: %d | Total targets: %d",
-                nrow(new_rows), nrow(to_refresh), nrow(targets)))
+message(paste(
+  sprintf("New: %d | Refresh: %d | Total targets: %d",
+                nrow(new_rows), nrow(to_refresh), nrow(targets)),
+  ". ---- Continue."
+))
 ```
 
 
@@ -405,19 +419,20 @@ targets_with_prog <- targets %>%
   select(-.combined)
 
 close(pb)
-message(">> Finished scraping progress + metadata for targets")
+message(">> Finished scraping progress + metadata for targets. Continue.")
 
 ```
 
 
 ## 7 Merge with old master (upsert by review_id)
 
-We keep old rows for everything not in targets. For targets, we take the fresh 
+Keep old rows for everything not in targets. For targets, take the fresh 
 version (including updated `progress_json` and updated columns from 
 the new snapshot).
 
 ```{r}
-# Columns we want to carry forward; keep `review_id`, `view` for future updates
+# Columns you want to carry forward; keep `review_id`, `view` for future updates
+
 keep_cols <- c(
   "review_id",
   "view",
@@ -462,10 +477,13 @@ updated <- old_h %>%
   anti_join(new_h %>% select(review_id), by = "review_id") %>%
   bind_rows(new_h) %>%
   distinct(review_id, .keep_all = TRUE)
+
+message("Continue.")
 ```
 
 ### 7.5 Let's test it
 That should print languages and genres
+
 ```{r}
 test_subset <- current %>%
   slice_head(n = 5) %>%
@@ -478,8 +496,32 @@ test_subset <- current %>%
 
 print(test_subset)
 ```
+## 8 Format dates
 
-## 8 Save updated master
+Create new dates that follow JS formats.
+
+```{r}
+
+if ("date_started" %in% names(updated)) {
+  updated$date_started_parsed <- parse_gd_date(updated$date_started)
+}
+if ("date_finished" %in% names(updated)) {
+  updated$date_finished_parsed <- parse_gd_date(updated$date_finished)
+}
+
+message("Continue")
+```
+
+Clean duplications in reviews
+```{r}
+
+updated <- updated %>%
+  mutate(review = purrr::map_chr(review, clean_review_text))
+
+message("Continue")
+```
+
+## 9 Save updated master
 ```{r}
 dir.create("output", showWarnings = FALSE)
 
@@ -498,6 +540,10 @@ message("✅ Updated master saved at:\n- ", normalizePath(master_path),
         "\n- ", normalizePath(dated))
 
 ```
+Your working file is `goodreads_progress_logs_incremental_{date}.csv`
+
+Your logs, which will be used later to update the CSV, is
+`goodreads_progress_logs.csv`
 
 ## 9 Close session
 
