@@ -9,43 +9,74 @@ output: html_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-## R script that extracts your Goodreads library
+## Update your Goodreads CSV (incremental scrape)
 
-Script created using ChatGPT.
+Use this file after you have already run the `first-time scraper`.
 
-Script that extracts your Goodreads library 
-including “Date started” and “Date finished” from your “My Books” view (not
-from the official CSV), while logged in. It uses RSelenium to open a real
-Firefox browser so you can log in (even if your library is not public).
+Goal: save time by scraping only what changed since your last export.
+
+This script:
+
+- loads the existing master CSV from the first-time scrape
+- checks Goodreads for new or changed books
+- scrapes progress + metadata only for those books
+- writes an updated master CSV back to disk
+
+Before you run this
+
+- Run the first-time scraper at least once.
+- Confirm this file exists: `output/goodreads_progress_logs.csv`
+- This script updates that file in place.
 
 ### How it works:
 
-1) Opens Firefox with RSelenium
-2) Navigates to Goodreads so you can log in
-3) Iterates through your shelves (“read”, “currently-reading”, and “to-read”) in
-table view with per_page=100, scrapes the visible table (which usually includes
-“Date Started” and “Date Read/Finished” if you have them saved)
-4) Combines everything and exports a CSV with title, author, date_started,
-date_finished, etc.
+1) Open Firefox (controlled by the script).
+2) You log in to Goodreads.
+3) The script visits your shelves and reads the table view.
+4) It saves everything into CSV files.
 
-Prerequisites (one time):
-Make sure you have Firefox installed. If RSelenium fails to start due to
-version mismatches, check the comment inside the script.
+### What you need (one-time setup)
+
+- Firefox installed on your computer.
+- RStudio installed
+- If Firefox opens but the browser does not start correctly, this is
+  usually due to a version mismatch. In that case, check the comments in
+  the script for troubleshooting notes.
+
+### How to run this file
+
+Open this R Markdown in RStudio and run it chunk by chunk.
+
+Each grey box is a code chunk. Use the green ▶︎ button to run it.
+Running step by step makes it easier to spot errors and pause for login.
+
+### Install packages
+
+Run this only the first time on a new computer. If you already have the
+packages, you can skip it.
 
 ```{r}
-# install.packages(c(
-#   "RSelenium",
-#   "rvest",
-#   "xml2",
-#   "dplyr",
-#   "purrr",
-#   "stringr",
-#   "readr",
-#   "lubridate",
-#   "tidyr",
-#   "binman",
-#   "wdman"
-#   ))
+install.packages(c(
+  "RSelenium",
+  "rvest",
+  "xml2",
+  "dplyr",
+  "purrr",
+  "stringr",
+  "readr",
+  "lubridate",
+  "tidyr",
+  "binman",
+  "wdman"
+  ))
+```
+
+### Load packages (run every session)
+
+Run this at the start of each session. If you get “there is no package
+called ...”, go back and install packages.
+
+```{r}
 
 suppressPackageStartupMessages({
   library(RSelenium)
@@ -63,8 +94,12 @@ suppressPackageStartupMessages({
 
 ```
 
-## 0) Set up functions
-To avoid errors if the session is already closed.
+## 0) Set up functions and load project helpers
+
+These helpers:
+
+- prevent crashes when closing Selenium
+- load the scraping functions from the `R/` folder
 
 ```{r}
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
@@ -102,9 +137,14 @@ source("R/03_scrape_book_metadata.R")
 ```
 
 ### Paths and settings
+
+This script reads your existing master file and updates it.
+
+- `master_path` should point to the CSV created by the first-time scrape.
+- `shelves_to_check` controls which shelves are checked for changes.
+
 ```{r}
-# Master file produced previously. Prefer one that includes `view` (review URL)
-# and/or a `review_id` column.
+
 master_path <- "output/goodreads_progress_logs.csv"
 
 # Books-per-page when scraping the shelves table
@@ -118,10 +158,17 @@ shelves_to_check <- c("read")
 
 ## 1) Start Selenium (Firefox)
 
+This opens a Firefox window controlled by the script.
+
+**Keep the window open. You will use it to log in.**
+
+If you see a “port already in use” error, change the number in:
+`port <- as.integer(...)` and run again.
+
 ```{r}
 
 message(">> Starting Selenium (Firefox)...")
-port <- as.integer(4572)
+port <- as.integer(4573)
 
 rD <- rsDriver(
   browser    = "firefox",
@@ -154,12 +201,16 @@ retry_nav <- function(u, attempts = 3, wait = 2) {
   stop("Could not navigate to: ", u)
 }
 
+message("Continue")
+
 ```
 
 ## 2) Login manual
 
-Log in to Goodreads in the Firefox window (username/password or SSO). 
-Once you’re logged in, the script will automatically detect it...
+The script opens the Goodreads login page in Firefox.
+
+Log in in Firefox. Then wait for the following message to appear in console of
+RStudio: `✔️ Login detected. Continue`
 
 ```{r}
 
@@ -173,7 +224,6 @@ mybooks_url <- paste0(
 
 retry_nav(login_url)
 ```
-
 
 
 ```{r}
@@ -207,7 +257,11 @@ Sys.sleep(2)
 
 ```
 
-## 3) Load existing master file & ensure stable key
+## 3) Load existing master file
+
+This loads the CSV created by the first-time scraper.
+
+**If the file does not exist, stop here and run the first-time scraper.**
 
 ```{r}
 if (!file.exists(master_path)) {
@@ -220,7 +274,12 @@ old <- readr::read_csv(master_path, show_col_types = FALSE)
 message("Continue")
 ```
 
-Helper: extract review_id from `view` URLs like ".../review/show/7443061737"
+### Helper: extract review_id
+
+This pulls a unique review ID from the `view` URL
+(example: `.../review/show/7443061737`).
+
+The script uses `review_id` to match the same book across runs.
 
 ```{r}
 extract_review_id <- function(x) {
@@ -231,7 +290,9 @@ extract_review_id <- function(x) {
 message("Continue")
 ```
 
-If `review_id` is missing, try to derive from `view` (if available)
+### Ensure the master file has a stable key
+
+If `review_id` is missing but `view` exists, derive `review_id` from it.
 
 ```{r}
 if (!"review_id" %in% names(old) && "view" %in% names(old)) {
@@ -243,8 +304,8 @@ message("Continue")
 
 ```
 
-If neither `review_id` nor `view` exist in the old file,
-the following script will do a quick shelf scrape to rebuild them and join.
+If both `review_id` and `view` are missing, this script does a quick scrape
+to rebuild them and join them back to your old file.
 
 ```{r}
 
@@ -263,10 +324,7 @@ if (need_key) {
   # Join using (book_url, title) as a conservative heuristic key.
   # Adjust if you keep a better unique key.
   old <- old %>%
-    left_join(quick_keys, by = c("book_url", "title")) 
-  # %>%
-  #   mutate(review_id = coalesce(review_id.x, review_id.y)) %>%
-  #   select(-review_id.x, -review_id.y)
+    left_join(quick_keys, by = c("book_url", "title"))
 }
 
 if (!"review_id" %in% names(old) || all(is.na(old$review_id))) {
@@ -274,12 +332,17 @@ if (!"review_id" %in% names(old) || all(is.na(old$review_id))) {
        "Consider re-exporting master with `view`/`review_id`.")
 }
 
-message("Continue").
+message("Continue")
 ```
 
-## 4) Get a fresh, lightweight table (no progress)
+## 4) Get a fresh shelf table (fast check)
 
-Scrape just the shelves table to see what’s new/changed.
+This scrapes only the shelf table (no progress and no metadata yet).
+
+It is used to detect:
+
+- new books
+- changed columns (rating, shelves, dates, etc.)
 
 ```{r}
 current_tbls <- lapply(shelves_to_check, function(sh) {
@@ -297,14 +360,21 @@ message("Continue")
 
 ```
 
-## 5 Decide what to scrape (new or “needs refresh”)
+## 5) Decide what needs an update
 
-New books: in `current` but not in `old` by `review_id`.
-Refresh candidates: items you might still be 
-reading (no `date_finished`) or with shelf indicating `currently-reading`, 
-or where key columns changed vs. the old snapshot.
+This identifies which books need a full refresh.
+
+- New books: present in the fresh scrape, missing from the old master.
+- Changed books: key columns differ from the old master.
+- In-progress books: likely unfinished (no `date_finished`).
 
 ```{r}
+# --- ensure join key is stable ---
+old <- old %>%
+  mutate(review_id = as.character(review_id))
+
+current <- current %>%
+  mutate(review_id = as.character(review_id))
 
 old_keys <- old %>% filter(!is.na(review_id)) %>% pull(review_id)
 
@@ -364,7 +434,9 @@ message(paste(
 ```
 
 
-## 6 Scrape progress only for targets
+## 6) Scrape progress + metadata only for targets
+
+This is the main time-saver: only a subset of books gets the slow scrape.
 
 ```{r}
 
@@ -424,11 +496,12 @@ message(">> Finished scraping progress + metadata for targets. Continue.")
 ```
 
 
-## 7 Merge with old master (upsert by review_id)
+## 7) Merge with the old master (update + insert)
 
-Keep old rows for everything not in targets. For targets, take the fresh 
-version (including updated `progress_json` and updated columns from 
-the new snapshot).
+This updates existing rows and adds new ones.
+
+- Books not in `targets` are kept as-is from the old master.
+- Books in `targets` are replaced with the newly scraped version.
 
 ```{r}
 # Columns you want to carry forward; keep `review_id`, `view` for future updates
@@ -481,8 +554,9 @@ updated <- old_h %>%
 message("Continue.")
 ```
 
-### 7.5 Let's test it
-That should print languages and genres
+### 7.5 Test (optional)
+
+This prints a small sample to confirm language and genres are present.
 
 ```{r}
 test_subset <- current %>%
@@ -496,9 +570,11 @@ test_subset <- current %>%
 
 print(test_subset)
 ```
-## 8 Format dates
 
-Create new dates that follow JS formats.
+## 8) Format dates and clean review text
+
+This converts date strings into parsed date columns and cleans the review
+text field.
 
 ```{r}
 
@@ -509,19 +585,23 @@ if ("date_finished" %in% names(updated)) {
   updated$date_finished_parsed <- parse_gd_date(updated$date_finished)
 }
 
-message("Continue")
-```
-
-Clean duplications in reviews
-```{r}
-
+# Clean duplications in reviews
 updated <- updated %>%
   mutate(review = purrr::map_chr(review, clean_review_text))
 
 message("Continue")
 ```
 
-## 9 Save updated master
+## 9) Save the updated master
+
+This overwrites:
+
+- `output/goodreads_progress_logs.csv`
+
+It also writes a dated snapshot:
+
+- `output/goodreads_progress_logs_incremental_YYYYMMDD.csv`
+
 ```{r}
 dir.create("output", showWarnings = FALSE)
 
@@ -540,9 +620,11 @@ message("✅ Updated master saved at:\n- ", normalizePath(master_path),
         "\n- ", normalizePath(dated))
 
 ```
-Your working file is `goodreads_progress_logs_incremental_{date}.csv`
 
-Your logs, which will be used later to update the CSV, is
+Your day-to-day file is:
+`goodreads_progress_logs_incremental_YYYYMMDD.csv`
+
+The master file used for future incremental updates is:
 `goodreads_progress_logs.csv`
 
 ## 9 Close session

@@ -9,44 +9,71 @@ output: html_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-## R script that extracts your Goodreads library
+## Extract your Goodreads library. What this script does
 
-Script created using ChatGPT.
+This script downloads your (Goodreads library)[goodreads.com] into a clean 
+CSV file.
 
-Script that extract your Goodreads library 
-including “Date started” and “Date finished” from your “My Books” view (not
-from the official CSV), while logged in. It uses RSelenium to open a real
-Firefox browser so you can log in (even if your library is not public).
+Goodreads’ official export misses some fields. This script reads your
+My Books pages while you are logged in, so it can capture extra details
+like **date started** and **date finished**.
+
+It opens Firefox so you can log in yourself. This also works if your
+library is private.
+
+You don’t need to understand the code to use it — in practice, you just
+run the provided R Markdown files and follow the instructions on screen.
+
 
 ### How it works:
 
-1) Opens Firefox with RSelenium
-2) Navigates to Goodreads so you can log in
-3) Iterates through your shelves (“read”, “currently-reading”, and “to-read”) in
-table view with per_page=100, scrapes the visible table (which usually includes
-“Date Started” and “Date Read/Finished” if you have them saved)
-4) Combines everything and exports a CSV with title, author, date_started,
-date_finished, etc.
+1) Open Firefox (controlled by the script).
+2) You log in to Goodreads.
+3) The script visits your shelves and reads the table view.
+4) It saves everything into CSV files.
 
-Prerequisites (one time):
-Make sure you have Firefox installed. If RSelenium fails to start due to
-version mismatches, check the comment inside the script.
+### What you need (one-time setup)
+
+- Firefox installed on your computer.
+- RStudio installed
+- If Firefox opens but the browser does not start correctly, this is
+  usually due to a version mismatch. In that case, check the comments in
+  the script for troubleshooting notes.
+
+### How to run this file
+
+Open this R Markdown in RStudio and run it chunk by chunk.
+
+Each grey box is a code chunk. Use the green ▶︎ button to run it.
+Running step by step makes it easier to spot errors and pause for login.
+
+### Install packages
+
+Run this only the first time on a new computer. If you already have the
+packages, you can skip it.
 
 ```{r}
-# install.packages(c(
-#   "RSelenium",
-#   "rvest",
-#   "xml2",
-#   "dplyr",
-#   "purrr",
-#   "stringr",
-#   "readr",
-#   "lubridate",
-#   "tidyr",
-#   "binman",
-#   "wdman"
-#   ))
+install.packages(c(
+  "RSelenium",
+  "rvest",
+  "xml2",
+  "dplyr",
+  "purrr",
+  "stringr",
+  "readr",
+  "lubridate",
+  "tidyr",
+  "binman",
+  "wdman"
+  ))
+```
 
+### Load packages (run every session)
+
+Run this at the start of each session. If you get “there is no package
+called ...”, go back and install packages.
+
+```{r}
 suppressPackageStartupMessages({
   library(RSelenium)
   library(rvest)
@@ -62,8 +89,12 @@ suppressPackageStartupMessages({
 })
 ```
 
-## 0) Set up functions
-To avoid errors if the session is already closed.
+## 0) Helper functions (used throughout)
+
+These helper functions prevent common errors.
+
+- `%||%` uses a fallback value when something is missing or empty.
+- `safe_onexit()` tries to close Selenium without crashing.
 
 ```{r}
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
@@ -74,6 +105,16 @@ safe_onexit <- function(expr) {
 ```
 
 ## 1) Start Selenium (Firefox)
+
+This starts Firefox so the script can browse Goodreads.
+
+If Firefox does not open:
+- Make sure Firefox is installed on your computer.
+- Try closing all Firefox windows and run the chunk again.
+- If you see errors about ports or versions, check the comments in the
+  code for troubleshooting hints.
+
+**You should see Firefox open. Do not close it.**
 
 ```{r}
 
@@ -118,7 +159,18 @@ retry_nav <- function(u, attempts = 3, wait = 2) {
 
 ```
 
-## 2) Login manual
+## 2) Login manually to Goodreads
+
+The script opens the Goodreads login page in Firefox.
+
+**Log in in the Firefox window. Then wait until you see the following message**
+**in RStudio:**
+**✔️ Login detected. Continuing.**
+
+If login is not detected:
+- Make sure you completed the login in the Firefox window.
+- Check that Goodreads shows your books in table view.
+- If needed, re-run this chunk and log in again.
 
 ```{r}
 
@@ -133,8 +185,7 @@ mybooks_url <- paste0(
 retry_nav(login_url)
 ```
 
-Log in to Goodreads in the Firefox window (username/password or SSO). 
-Once you’re logged in, the script will automatically detect it...
+The script below waits until the login is detected automatically.
 
 ```{r}
 # Quick check: go to My Books (table view, 100 per page)
@@ -179,7 +230,10 @@ Sys.sleep(2)  # small buffer
 
 ```
 
-## 3) Scrape columns
+## 3) Load the scraping functions
+
+This loads helper files from the R/ folder. If you get “file not found”,
+make sure you are running from the project root.
 
 ```{r}
 #Source scraping helpers (functions)
@@ -188,7 +242,6 @@ Sys.sleep(2)  # small buffer
 # - `scrape_shelf_table`
 # - `parse_rating`
 # - `parse_gd_date`
-
 source("R/01_normalize_cols.R")
 
 # scrape_shelf_table ROBUST (auto-detection + wait + debug)
@@ -210,7 +263,22 @@ source("R/02_scrape_progress_per_book.R")
 source("R/03_scrape_book_metadata.R")
 ```
 
-Scrapping read books -- it'll take a while to do
+## 4) Scrape your read books
+
+This collects the books in your **read** shelf. It may take a few minutes.
+Keep Firefox open.
+
+How long this takes depends on:
+- The number of books in your library.
+- Your internet connection.
+- How fast Goodreads responds.
+
+Optional shelves:
+- The code includes commented-out lines for:
+  - `currently-reading`
+  - `to-read`
+- You can enable those later if you want to scrape them as well, but the
+  default setup focuses only on books you have already read.
 
 ```{r}
 message(">> Scrapping read books")
@@ -218,16 +286,24 @@ df_read <- scrape_shelf_table("read")
 message(">> Finished scrapping")
 
 # get reading or waiting to be read books too
+# remove `#` from the lines below if you want to get information
+# about currently reading books or want to read
 
-# message(">> Raspando 'currently-reading' (en lectura)...")
+# message(">> scrapping 'currently-reading' (currently reading)...")
 # df_current <- scrape_shelf_table("currently-reading")
 # 
-# message(">> Raspando 'to-read' (por leer)...")
+# message(">> scrapping 'to-read' (want to read)...")
 # df_toread  <- scrape_shelf_table("to-read")
 
 ```
 
-## 5 Consolidate columns and get progress information of reading pace
+## 5) Add reading progress (optional but useful)
+
+This step collects reading progress updates for each book (if available).
+It may take a while. You will see a progress bar.
+
+This step can take a while if you have many books. Keep Firefox open and
+avoid using the Selenium-controlled window while the script is running.
 
 ```{r}
 # Progress for scraping reading progress (or genres/language)
@@ -262,12 +338,17 @@ df_read_with_progress <- df_read %>%
   })) %>%
   dplyr::mutate(progress_json = purrr::map_chr(progress, format_progress_json))
 close(pb)
+
 message("finished scrapping")
 ```
 
-## 6 Scrape book metatada: genres and languages. 
+## 6) Scrape book metadata: genres and language
 
-Information included in the `book_url` column
+This reads each book’s page to get genres and language. It is slow.
+
+### Test: troubleshoot
+
+Only use this if you are debugging missing genres/language.
 
 ```{r}
 
@@ -329,14 +410,15 @@ debug_language <- function(book_url) {
   invisible(TRUE)
 }
 
-
-
 test_url <- "https://www.goodreads.com/book/show/53138095-a-court-of-silver-flames"
 res <- scrape_book_metadata(test_url)
 str(res)
 ```
 
+### Real scrape
 
+Keep Firefox open. Watch the progress bar.
+  
 ```{r}
 
 message(">> Started scraping metadata (genres + language)")
@@ -386,7 +468,13 @@ close(pb)
 message(">> Finished scraping metadata (genres + language)")
 
 ```
-## 7 Export
+
+
+## 7) Export a first CSV (with progress + metadata)
+
+This saves an initial CSV to `output/goodreads_progress_logs.csv`.
+
+Make sure the `output/ folder` exists.
 
 ```{r}
 readr::write_csv(
@@ -411,7 +499,10 @@ readr::write_csv(
 ```
 
 
-## 7 Unite all data frames
+## 8 Build the final dataset
+
+This combines shelves (if you scraped them), parses dates, removes
+duplicates, and orders columns.
 
 ```{r}
 
@@ -481,7 +572,16 @@ final_df <- all_df %>%
   )))
 ```
 
-## 8 Export all books
+## 9) Export the final dataset (all books)
+
+This saves the final CSV to `output/` with today’s date in the filename.
+
+What this file contains:
+- One row per book.
+- Parsed start and finish dates (as real dates, not text).
+- Reading progress (as JSON).
+- Genres and language.
+- All columns ordered consistently for analysis.
 
 ```{r}
 outfile <- file.path(
@@ -494,7 +594,7 @@ write_csv(final_df, outfile)
 message(sprintf("\n✅ ¡Listo! Exportado a: %s", outfile))
 ```
 
-## 9 Close session
+## 10 Close session
 
 ```{r}
 safe_onexit(remDr$close())
