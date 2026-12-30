@@ -55,7 +55,7 @@ Running step by step makes it easier to spot errors and pause for login.
 Run this only the first time on a new computer. If you already have the
 packages, you can skip it.
 
-```{r}
+```{r, eval=FALSE}
 install.packages(c(
   "RSelenium",
   "rvest",
@@ -134,6 +134,9 @@ source("R/02_scrape_progress_per_book.R")
 # - safe_metadata
 # - get_meta_cached
 source("R/03_scrape_book_metadata.R")
+
+# Build a book-author CSV for manually curated, sourced gender data.
+source("R/04_author_gender.R")
 ```
 
 ### Paths and settings
@@ -181,11 +184,11 @@ rD <- rsDriver(
 remDr <- rD$client
 remDr$open()
 
-on.exit({
+cleanup_selenium <- function() {
   message("\n>> Closing session and Selenium server...")
   safe_onexit(remDr$close())
   safe_onexit(rD$server$stop())
-}, add = TRUE)
+}
 
 go <- function(u) {
   stopifnot(is.character(u), length(u) == 1L, !is.na(u), nzchar(trimws(u)))
@@ -295,9 +298,13 @@ message("Continue")
 If `review_id` is missing but `view` exists, derive `review_id` from it.
 
 ```{r}
-if (!"review_id" %in% names(old) && "view" %in% names(old)) {
-  old <- old %>%
-    mutate(review_id = extract_review_id(view))
+if ("view" %in% names(old)) {
+  from_view <- extract_review_id(old$view)
+  if (!"review_id" %in% names(old)) {
+    old$review_id <- from_view
+  } else {
+    old$review_id <- dplyr::coalesce(as.character(old$review_id), from_view)
+  }
 }
 
 message("Continue")
@@ -313,6 +320,8 @@ need_key <- !"review_id" %in% names(old) || all(is.na(old$review_id))
 
 if (need_key) {
   message("Old file lacks review_id. Doing a quick shelf scrape to rebuild keys...")
+  if (!"view" %in% names(old)) old$view <- NA_character_
+  if (!"review_id" %in% names(old)) old$review_id <- NA_character_
   quick <- scrape_shelf_table("read", max_pages = 50, sleep_sec = 1)
   quick_keys <- quick %>%
     transmute(
@@ -324,7 +333,16 @@ if (need_key) {
   # Join using (book_url, title) as a conservative heuristic key.
   # Adjust if you keep a better unique key.
   old <- old %>%
-    left_join(quick_keys, by = c("book_url", "title"))
+    select(-any_of(c("view_quick", "review_id_quick"))) %>%
+    left_join(
+      quick_keys %>% rename(view_quick = view, review_id_quick = review_id),
+      by = c("book_url", "title")
+    ) %>%
+    mutate(
+      view = coalesce(as.character(view), as.character(view_quick)),
+      review_id = coalesce(as.character(review_id), as.character(review_id_quick))
+    ) %>%
+    select(-view_quick, -review_id_quick)
 }
 
 if (!"review_id" %in% names(old) || all(is.na(old$review_id))) {
@@ -366,7 +384,6 @@ This identifies which books need a full refresh.
 
 - New books: present in the fresh scrape, missing from the old master.
 - Changed books: key columns differ from the old master.
-- In-progress books: likely unfinished (no `date_finished`).
 
 ```{r}
 # --- ensure join key is stable ---
@@ -403,9 +420,10 @@ for (col in cols_to_compare) {
   new_col <- comp_tbl[[col]]
   old_col <- comp_tbl[[paste0(col, "_old")]]
   
-  # changed if (not both NA) AND (values differ)
-  changed_here <- !(is.na(new_col) & is.na(old_col)) & (new_col != old_col)
-  changed_flag <- changed_flag | (changed_here %in% TRUE)
+  # A value changing between NA and non-NA also counts as an update.
+  changed_here <- xor(is.na(new_col), is.na(old_col)) |
+    (!is.na(new_col) & !is.na(old_col) & new_col != old_col)
+  changed_flag <- changed_flag | changed_here
 }
 
 changed_ids <- comp_tbl$review_id[changed_flag]
@@ -413,21 +431,14 @@ changed_ids <- comp_tbl$review_id[changed_flag]
 changed_rows <- current %>%
   filter(review_id %in% changed_ids)
 
-# Books likely in progress (no finish date)
-in_progress <- current %>%
-  filter(
-    is.na(date_finished),
-    as.Date(date_added, "%b %d 20%y") < as.Date("Jan 01, 2020", "%b %d 20%y")
-    )
-
-to_refresh <- bind_rows(changed_rows, in_progress) %>%
+to_refresh <- changed_rows %>%
   distinct(review_id, .keep_all = TRUE)
 
 targets <- bind_rows(new_rows, to_refresh) %>%
   distinct(review_id, .keep_all = TRUE)
 
 message(paste(
-  sprintf("New: %d | Refresh: %d | Total targets: %d",
+  sprintf("New: %d | Changed: %d | Total targets: %d",
                 nrow(new_rows), nrow(to_refresh), nrow(targets)),
   ". ---- Continue."
 ))
@@ -462,7 +473,7 @@ message(paste(
   "minutes for progress, plus metadata."
 ))
 
-pb <- utils::txtProgressBar(min = 0, max = n_tgt, style = 3)
+pb <- if (n_tgt > 0) utils::txtProgressBar(min = 0, max = n_tgt, style = 3) else NULL
 i  <- 0L
 
 targets_with_prog <- targets %>%
@@ -472,7 +483,7 @@ targets_with_prog <- targets %>%
       if (i %% 10L == 0L) {
         message(sprintf("[%d/%d] (%.1f%%)", i, n_tgt, 100 * i / n_tgt))
       }
-      utils::setTxtProgressBar(pb, i)
+      if (!is.null(pb)) utils::setTxtProgressBar(pb, i)
 
       list(
         progress = safe_progress(.x),
@@ -486,11 +497,12 @@ targets_with_prog <- targets %>%
     progress_json = purrr::map_chr(progress, format_progress_json),
     genres_vec    = purrr::map(metadata, ~ .x$genres_vec %||% character()),
     genres        = purrr::map_chr(metadata, ~ .x$genres     %||% NA_character_),
-    language      = purrr::map_chr(metadata, ~ .x$language   %||% NA_character_)
+    language      = purrr::map_chr(metadata, ~ .x$language   %||% NA_character_),
+    setting       = purrr::map_chr(metadata, ~ .x$setting    %||% NA_character_)
   ) %>%
   select(-.combined)
 
-close(pb)
+if (!is.null(pb)) close(pb)
 message(">> Finished scraping progress + metadata for targets. Continue.")
 
 ```
@@ -511,12 +523,15 @@ keep_cols <- c(
   "view",
   "title",
   "author",
+  "author_profile_urls",
   "book_url",
   "date_pub",
   "date_finished",
   "date_started",
   "num_pages",
   "my_rating",
+  "avg_rating",
+  "setting",
   "review",
   "shelves",
   "progress_json",
@@ -551,6 +566,39 @@ updated <- old_h %>%
   bind_rows(new_h) %>%
   distinct(review_id, .keep_all = TRUE)
 
+# Average Goodreads ratings are available in the shelf table, so refresh this
+# lightweight field for every listed book without scraping each book page.
+if ("avg_rating" %in% names(current)) {
+  current_avg <- current %>%
+    select(review_id, avg_rating) %>%
+    distinct(review_id, .keep_all = TRUE)
+
+  updated <- updated %>%
+    left_join(current_avg, by = "review_id", suffix = c("", "_current")) %>%
+    mutate(avg_rating = coalesce(
+      as.character(avg_rating_current),
+      as.character(avg_rating)
+    )) %>%
+    select(-avg_rating_current)
+}
+
+# The shelf table includes author profile links for every current book. Refresh
+# these URLs cheaply so the optional author-info pass does not have to guess
+# from book pages.
+if ("author_profile_urls" %in% names(current)) {
+  current_author_urls <- current %>%
+    select(review_id, author_profile_urls) %>%
+    distinct(review_id, .keep_all = TRUE)
+
+  updated <- updated %>%
+    left_join(current_author_urls, by = "review_id", suffix = c("", "_current")) %>%
+    mutate(author_profile_urls = coalesce(
+      as.character(author_profile_urls_current),
+      as.character(author_profile_urls)
+    )) %>%
+    select(-author_profile_urls_current)
+}
+
 message("Continue.")
 ```
 
@@ -558,7 +606,7 @@ message("Continue.")
 
 This prints a small sample to confirm language and genres are present.
 
-```{r}
+```{r, eval=FALSE}
 test_subset <- current %>%
   slice_head(n = 5) %>%
   mutate(meta = map(book_url, safe_metadata)) %>%
@@ -621,6 +669,43 @@ message("✅ Updated master saved at:\n- ", normalizePath(master_path),
 
 ```
 
+## 10) Optional: create or refresh gender information
+
+When you want to scan author pages, you can separately create or refresh:
+
+- `output/goodreads_book_authors_info.csv`
+
+This is a separate, slower pass over book and author pages.
+
+It has one row per book-author pair. `author_profile_url` records the Goodreads
+author page. `author_born_in` comes from its **Born** field, with matching text
+in `author_born_evidence` and the profile URL in `author_born_source_url`.
+`author_gender` is inferred from explicit or repeated pronouns in the bio,
+gendered wording in the bio, or phrases such as `la autora` in a book
+description; `gender_evidence` and `gender_source_url` record the matching text
+and source. Missing details stay blank; previously entered values are preserved
+when the file is regenerated.
+
+Run this manually only when you want to refresh author information. The
+incremental update does not run this pass automatically. Run the chunk before
+the final `cleanup_selenium()` chunk if Goodreads requires the logged-in browser.
+
+```{r, eval=FALSE}
+create_author_gender_csv(master_path)
+```
+
+## Optional: backfill settings for older books
+
+New and changed books get a `setting` value during the normal incremental
+update. To look up settings for older rows that predate this field, run this
+one-time pass manually. It visits only books whose `setting` is blank and
+updates the master CSV. Run it before `cleanup_selenium()` when browser access is
+needed.
+
+```{r, eval=FALSE}
+backfill_goodreads_settings(master_path)
+```
+
 Your day-to-day file is:
 `goodreads_progress_logs_incremental_YYYYMMDD.csv`
 
@@ -630,7 +715,6 @@ The master file used for future incremental updates is:
 ## 9 Close session
 
 ```{r}
-safe_onexit(remDr$close())
-safe_onexit(rD$server$stop())
+cleanup_selenium()
 
 ```

@@ -24,8 +24,10 @@ narrative summaries.
 
 **What it doesn’t do:**
 - It is not an official Goodreads API client.
-- It does not attempt to infer sensitive attributes about authors
-  (e.g. gender or identity).
+- It does not infer author gender from names or images. The incremental
+  workflow can record explicit pronouns or gendered self-descriptions from
+  Goodreads author bios in a separate CSV, with the matching text and profile
+  URL for review; authors without a matching bio cue remain blank.
 - It is not designed as a general-purpose or fully robust scraping
   library.
 - It does not guarantee stability if Goodreads changes its markup.

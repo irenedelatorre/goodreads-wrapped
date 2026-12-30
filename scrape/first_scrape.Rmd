@@ -459,7 +459,8 @@ df_with_meta <- df_read_with_progress %>%
   dplyr::mutate(
     genres_vec = purrr::map(.meta, ~ .x$genres_vec %||% character()),
     genres     = purrr::map_chr(.meta, ~ .x$genres     %||% NA_character_),
-    language   = purrr::map_chr(.meta, ~ .x$language   %||% NA_character_)
+    language   = purrr::map_chr(.meta, ~ .x$language   %||% NA_character_),
+    setting    = purrr::map_chr(.meta, ~ .x$setting    %||% NA_character_)
   ) %>%
   dplyr::select(-.meta)
 
@@ -482,12 +483,15 @@ readr::write_csv(
     select(
       title,
       author,
+      author_profile_urls,
       book_url,
       date_pub,
       date_finished,
       date_started,
       num_pages,
       my_rating,
+      avg_rating,
+      setting,
       review,
       shelves,
       progress_json,
@@ -514,12 +518,15 @@ all_df <- bind_rows(
   select(any_of(c(
     "title",
     "author",
+    "author_profile_urls",
     "book_url",
     "date_pub",
     "date_finished",
     "date_started",
     "num_pages",
     "my_rating",
+    "avg_rating",
+    "setting",
     "review",
     "shelves",
     "progress_json",
@@ -543,12 +550,15 @@ final_df <- all_df %>%
   relocate(
     title,
     author,
+    author_profile_urls,
     book_url,
     date_pub,
     date_finished,
     date_started,
     num_pages,
     my_rating,
+    avg_rating,
+    setting,
     review,
     shelves,
     genres,
@@ -558,12 +568,15 @@ final_df <- all_df %>%
   select((c(
     title,
     author,
+    author_profile_urls,
     book_url,
     date_pub,
     date_finished_parsed,
     date_started_parsed,
     num_pages,
     my_rating,
+    avg_rating,
+    setting,
     review,
     shelves,
     genres,

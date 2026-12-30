@@ -257,21 +257,61 @@ scrape_book_metadata <- function(book_url, wait_timeout = 15) {
     if (!is.null(ld) && length(ld$genres_vec)) {
       genres_vec <- unique(c(genres_vec, ld$genres_vec))
     }
+
+    # Goodreads exposes book settings as a labeled detail (for example,
+    # "Setting: Italy"). Keep the place text rather than treating it as a genre.
+    setting_nodes <- rvest::html_elements(
+      html,
+      xpath = paste0(
+        "//dt[normalize-space()='Setting']/following-sibling::dd[1]",
+        " | //div[contains(@class,'dataItem')][",
+        ".//*[contains(@class,'dataTitle') and normalize-space()='Setting']",
+        "]//*[contains(@class,'dataValue')]",
+        " | //*[@data-testid='setting']"
+      )
+    )
+    setting_values <- stringr::str_squish(rvest::html_text2(setting_nodes))
+    setting_values <- unique(setting_values[nzchar(setting_values)])
+    setting <- if (length(setting_values)) paste(setting_values, collapse = "; ") else NA_character_
+
+    # The description is used as a fallback source for author cues such as
+    # Spanish "la autora" when an author profile is sparse.
+    description_nodes <- rvest::html_elements(
+      html,
+      paste(
+        "[data-testid='description'], .BookPage__description,",
+        ".BookPageMetadataSection__description, #description,",
+        "[itemprop='description']"
+      )
+    )
+    description_values <- stringr::str_squish(rvest::html_text2(description_nodes))
+    description_values <- description_values[nzchar(description_values)]
+    description <- if (length(description_values)) {
+      description_values[[which.max(nchar(description_values))]]
+    } else {
+      NA_character_
+    }
     
     list(
       genres_vec = genres_vec,
       genres     = uniq_collapse(genres_vec),
-      language   = if (is.na(language) || !nzchar(language)) NA_character_ else language
+      language   = if (is.na(language) || !nzchar(language)) NA_character_ else language,
+      setting = setting,
+      description = description
     )
   }
   
   # FAST PATH: simple read_html
   fast_ok <- FALSE
-  res <- list(genres_vec = character(), genres = NA_character_, language = NA_character_)
+  res <- list(
+    genres_vec = character(), genres = NA_character_, language = NA_character_,
+    setting = NA_character_, description = NA_character_
+  )
   try({
     html_fast <- xml2::read_html(book_url)
     res_fast  <- extract_from_doc(html_fast)
-    if (length(res_fast$genres_vec) > 0 || !is.na(res_fast$language)) {
+    if (length(res_fast$genres_vec) > 0 || !is.na(res_fast$language) ||
+        !is.na(res_fast$setting) || !is.na(res_fast$description)) {
       res <- res_fast
       fast_ok <- TRUE
     }
@@ -297,12 +337,19 @@ scrape_book_metadata <- function(book_url, wait_timeout = 15) {
     )) > 0
     has_details <- length(html_elements(html_slow, ".EditionDetails, dl.DescList")) > 0
     has_legacy  <- length(html_elements(html_slow, "#bookDataBox, #details")) > 0
+    has_setting <- length(html_elements(html_slow, xpath =
+      "//dt[normalize-space()='Setting'] | //div[contains(@class,'dataTitle') and normalize-space()='Setting']")) > 0
+    has_description <- length(html_elements(html_slow,
+      "[data-testid='description'], .BookPage__description, .BookPageMetadataSection__description, #description")) > 0
     
-    if (has_genres || has_details || has_legacy) break
+    if (has_genres || has_details || has_legacy || has_setting || has_description) break
     if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > wait_timeout) break
   }
   if (is.null(html_slow)) {
-    return(list(genres_vec = character(), genres = NA_character_, language = NA_character_))
+    return(list(
+      genres_vec = character(), genres = NA_character_, language = NA_character_,
+      setting = NA_character_, description = NA_character_
+    ))
   }
   
   extract_from_doc(html_slow)
@@ -314,7 +361,9 @@ safe_metadata <- purrr::possibly(
   otherwise = list(
     genres_vec = character(),
     genres     = NA_character_,
-    language   = NA_character_
+    language   = NA_character_,
+    setting    = NA_character_,
+    description = NA_character_
   ),
   quiet = TRUE
 )
@@ -326,14 +375,56 @@ if (!exists(".meta_cache", inherits = FALSE)) {
 
 get_meta_cached <- function(url) {
   url <- url %||% ""
-  if (!nzchar(url)) {
-    return(safe_metadata(url))
+  if (length(url) != 1L || is.na(url) || !nzchar(trimws(url))) {
+    return(list(
+      genres_vec = character(),
+      genres = NA_character_,
+      language = NA_character_,
+      setting = NA_character_,
+      description = NA_character_
+    ))
   }
+  url <- trimws(url)
   key <- url
   if (!exists(key, envir = .meta_cache, inherits = FALSE)) {
     .meta_cache[[key]] <- safe_metadata(url)
   }
   .meta_cache[[key]]
+}
+
+# One-time/manual backfill for settings missing from an older master CSV.
+# This is deliberately separate from the incremental run because it may visit
+# every book page once; future incremental runs only fetch metadata for targets.
+backfill_goodreads_settings <- function(
+    master_path = "output/goodreads_progress_logs.csv",
+    output_path = master_path) {
+  if (!file.exists(master_path)) stop("Master CSV not found: ", master_path)
+  master <- readr::read_csv(
+    master_path,
+    col_types = readr::cols(.default = readr::col_character()),
+    show_col_types = FALSE
+  )
+  if (!"book_url" %in% names(master)) stop("Master CSV must contain `book_url`.")
+  if (!"setting" %in% names(master)) master$setting <- NA_character_
+
+  missing_setting <- is.na(master$setting) | !nzchar(stringr::str_trim(master$setting))
+  todo <- which(missing_setting & !is.na(master$book_url) & nzchar(master$book_url))
+  message(">> Looking up settings for ", length(todo), " books with no saved setting...")
+
+  for (j in seq_along(todo)) {
+    i <- todo[[j]]
+    if (j %% 10L == 0L) message(sprintf(".. book settings %d/%d", j, length(todo)))
+    meta <- safe_metadata(master$book_url[[i]])
+    value <- meta$setting %||% NA_character_
+    if (length(value) && !is.na(value[[1]]) && nzchar(stringr::str_trim(value[[1]]))) {
+      master$setting[[i]] <- stringr::str_squish(value[[1]])
+    }
+  }
+
+  dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
+  readr::write_csv(master, output_path, na = "")
+  message("Updated book settings saved to: ", normalizePath(output_path))
+  invisible(output_path)
 }
 
 # Optional: quick debug helper

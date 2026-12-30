@@ -100,11 +100,38 @@ scrape_shelf_table <- function(shelf = "read",
     if (length(vals) == 0) return(NA_character_)
     paste(unique(vals), collapse = sep)
   }
+
+  get_all_attr_join <- function(node, sel, attr, sep = "; ") {
+    els <- rvest::html_elements(node, sel)
+    if (length(els) == 0) return(NA_character_)
+    vals <- rvest::html_attr(els, attr)
+    vals <- unique(vals[!is.na(vals) & nzchar(vals)])
+    if (length(vals) == 0) return(NA_character_)
+    vals <- ifelse(
+      grepl("^https?://", vals, ignore.case = TRUE),
+      vals,
+      paste0("https://www.goodreads.com", vals)
+    )
+    paste(vals, collapse = sep)
+  }
   
   parse_int <- function(txt) {
     n <- stringr::str_extract(txt %||% "", "\\d+")
     if (is.na(n)) return(NA_integer_)
     as.integer(n)
+  }
+
+  parse_avg_rating <- function(row) {
+    txt <- get_txt(row, c(
+      "td.field.avg_rating .value",
+      "td.field.avg_rating",
+      "td.field.average_rating .value",
+      "td.field.average_rating"
+    ))
+    if (is.na(txt)) return(NA_real_)
+    value <- stringr::str_extract(txt, "\\d+(?:[.,]\\d+)?")
+    if (is.na(value)) return(NA_real_)
+    as.numeric(stringr::str_replace(value, ",", "."))
   }
   
   out <- list()
@@ -194,39 +221,25 @@ scrape_shelf_table <- function(shelf = "read",
     )
     sel_shelves_a  <- "td.field.shelves div.value a.shelfLink"
     
-    titles <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_title_link), .progress = NULL
-    )
-    book_links <- purrr::map_chr(
-      rows, ~ get_attr(.x, sel_title_link, "href"), .progress = NULL
-    )
-    authors <- purrr::map_chr(
-      rows, ~ get_all_join(.x, sel_author_a), .progress = NULL
+    titles <- purrr::map_chr(rows, ~ get_txt(.x, sel_title_link))
+    book_links <- purrr::map_chr(rows, ~ get_attr(.x, sel_title_link, "href"))
+    authors <- purrr::map_chr(rows, ~ get_all_join(.x, sel_author_a))
+    author_profile_urls <- purrr::map_chr(
+      rows, ~ get_all_attr_join(.x, sel_author_a, "href")
     )
     
-    date_added <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_date_added), .progress = NULL
-    )
-    date_pub <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_date_pub), .progress = NULL
-    )
-    date_read <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_date_read), .progress = NULL
-    )
-    date_started <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_date_start), .progress = NULL
-    )
+    date_added <- purrr::map_chr(rows, ~ get_txt(.x, sel_date_added))
+    date_pub <- purrr::map_chr(rows, ~ get_txt(.x, sel_date_pub))
+    date_read <- purrr::map_chr(rows, ~ get_txt(.x, sel_date_read))
+    date_started <- purrr::map_chr(rows, ~ get_txt(.x, sel_date_start))
     
     num_pages <- purrr::map_int(
       rows, ~ parse_int(get_txt(.x, sel_num_pages))
     )
     rating <- purrr::map_int(rows, parse_rating)
-    review <- purrr::map_chr(
-      rows, ~ get_txt(.x, sel_review), .progress = NULL
-    )
-    shelves <- purrr::map_chr(
-      rows, ~ get_all_join(.x, sel_shelves_a), .progress = NULL
-    )
+    avg_rating <- purrr::map_dbl(rows, parse_avg_rating)
+    review <- purrr::map_chr(rows, ~ get_txt(.x, sel_review))
+    shelves <- purrr::map_chr(rows, ~ get_all_join(.x, sel_shelves_a))
     review_links <- purrr::map_chr(rows, function(.x) {
       lk <- get_attr(.x, sel_review_link, "href")
       if (is.na(lk) || !nzchar(lk)) {
@@ -245,6 +258,7 @@ scrape_shelf_table <- function(shelf = "read",
     tb <- tibble::tibble(
       title         = dplyr::na_if(titles, ""),
       author        = dplyr::na_if(authors, ""),
+      author_profile_urls = dplyr::na_if(author_profile_urls, ""),
       view          = abs_url(review_links),   # <-- your REVIEW URL
       book_url      = abs_url(book_links),     # <-- extra: book URL
       date_added    = dplyr::na_if(date_added, ""),
@@ -253,6 +267,7 @@ scrape_shelf_table <- function(shelf = "read",
       date_started  = dplyr::na_if(date_started, ""),
       num_pages     = dplyr::na_if(num_pages, NA_integer_),
       my_rating     = dplyr::na_if(rating, NA_integer_),
+      avg_rating    = dplyr::na_if(avg_rating, NA_real_),
       review        = dplyr::na_if(review, ""),
       shelves       = dplyr::na_if(shelves, ""),
       .shelf        = shelf,
