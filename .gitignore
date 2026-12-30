@@ -7,3 +7,4 @@
 /scrape/output
 *.csv
 scrape/output/goodreads_progress_logs.csv
+*.html
